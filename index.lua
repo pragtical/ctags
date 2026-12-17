@@ -268,6 +268,10 @@ local function best_match(entries, path, file, qualifier, infer_scope)
   return best, rank
 end
 
+function Index.scope_kind(tag)
+  return tag.scope_kind ~= "unknown" and tag.scope_kind or "scope"
+end
+
 function Index:complete(partial, path, qualifier)
   local file = self.files[path]
   local needle = partial:lower()
@@ -334,7 +338,7 @@ function Index:complete(partial, path, qualifier)
     local tag = match.tag
     if match.inferred then
       tag = {
-        name = match.name, kind = tag.scope_kind ~= "unknown" and tag.scope_kind or "scope",
+        name = match.name, kind = Index.scope_kind(tag),
         language = tag.language, path = tag.path, line = tag.line, library = tag.library,
         category = "Inferred from member " .. tag.name
       }

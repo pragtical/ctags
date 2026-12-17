@@ -94,7 +94,8 @@ Some parsers report a member such as `utf8extra.byte` without a separate
 definition for `utf8extra`. The plugin suggests the scope name as you type
 and shows which member it came from. It uses the parser's reported kind
 when available and **Scope** otherwise. An explicit definition takes
-precedence. Inferred names are only used for completion.
+precedence. In the Symbols panel, a folder marks a group whose kind is
+unknown. Click an inferred group to expand or collapse its members.
 
 Ctags suggestions show a colored icon and a kind such as **Function**,
 **Class**, **Local** or **Parameter**. The Symbols panel uses the same icons.

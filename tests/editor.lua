@@ -384,6 +384,22 @@ test.describe("Pragtical integration", function()
     test.ok(ac.icons[items["local"].icon].char ~= ac.icons[items.parameter.icon].char)
   end)
 
+  test.test("shows scope icons for inferred groups and the reported kind for their immediate parent", function(ctx)
+    local icons = require "plugins.ctags.icons"
+    local panel = ctags.outline
+    local items = panel.items {
+      { name = "show", kind = "method", scope = "ui::Viewer", scope_kind = "class",
+        path = ctx.path, line = 1 }
+    }
+    local group, class = items[1], items[1].childs[1]
+    local folder = icons.tree({ kind = "scope" })
+    local class_icon = icons.tree({ kind = "class" })
+    test.equal(panel.tree:get_item_icon(group), folder)
+    test.equal(panel.tree:get_item_icon(class), class_icon)
+    test.is_nil(panel.tree:get_item_icon({ name = "", label = "No symbols" }))
+    test.is_nil(class.data)
+  end)
+
   test.test("uses the active parser's kind letters for imported tags", function(ctx)
     local path = ctx.root .. PATHSEP .. "api.tags"
     write(path, 'importedName\t/unknown\t1;"\tf\n')

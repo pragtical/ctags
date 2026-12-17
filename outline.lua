@@ -17,17 +17,20 @@ function Outline.items(tags)
   for _, tag in ipairs(tags) do
     local items, path = roots, ""
     if tag.scope then
+      local parent
       for name in tag.scope:gmatch("[^.:/]+") do
         path = path .. "." .. name
-        local parent = scopes[path]
+        parent = scopes[path]
         if not parent then
-          parent = { name = name, label = name, expanded = true }
+          parent = { name = name, label = name, kind = "scope", expanded = true }
           items[#items + 1] = parent
           scopes[path] = parent
         end
         parent.childs = parent.childs or {}
         items = parent.childs
       end
+      -- Ctags only identifies the kind of the immediate parent.
+      if parent and parent.kind == "scope" then parent.kind = Index.scope_kind(tag) end
     end
     path = path .. "." .. tag.name
     local item = scopes[path]
@@ -62,7 +65,7 @@ function Outline:new(workspace, jump)
     jump(item.data)
   end
   self.tree.get_item_icon = function(_, item, active, hovered)
-    return Icons.tree(item.data, active or hovered)
+    return Icons.tree(item.data or item, active or hovered)
   end
   self:hide()
   core.root_view:get_active_node_default():split("right", self, { x = true }, true)

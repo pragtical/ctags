@@ -51,7 +51,7 @@ local function describe(tag)
 end
 
 function Icons.tree(tag, highlight)
-  if not tag then return "·", style.code_font, style.dim end
+  if not tag or not tag.kind then return end
   local icon = describe(tag)
   return icon.char, font, highlight and style.accent or style.syntax[icon.color]
 end
