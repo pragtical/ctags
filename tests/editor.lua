@@ -427,6 +427,96 @@ test.describe("Pragtical integration", function()
     test.equal(col, 35)
   end)
 
+  test.test("completes Lua file locals and jumps to the declaration without a function tag", function(ctx)
+    local doc, ac = ctx.doc, ctags.hints.autocomplete
+    await(function() return workspace.index.files[ctx.path] and workspace.index.files[ctx.path].buffer end)
+    local previous = workspace.index.files[ctx.path]
+    doc:insert(1, 1, "local threads_pending = false\n\n")
+    doc:set_selection(2, 1)
+    core.root_view:on_text_input("threads_")
+    local source = ac.map_manually.ctags
+    test.ok(source)
+    local item = source.items[1]
+    test.equal(item.text, "threads_pending")
+    test.equal(item.info, "Local")
+    test.contains(item.desc, "local threads_pending = false")
+    test.ok(command.perform("autocomplete:complete"))
+    test.equal(doc.lines[2], "threads_pending\n")
+    run("show-symbol-info")
+    test.contains(ctags.hints.rows[2].text, "local threads_pending = false")
+    run("goto-definition")
+    local line, col = doc:get_selection()
+    test.equal(line, 1)
+    test.equal(col, 7)
+    await(function() return workspace.index.files[ctx.path] ~= previous end)
+    test.is_nil(workspace.index.names.threads_pending)
+  end)
+
+  test.test("keeps file locals visible in functions and restores shadowed names after blocks", function(ctx)
+    local scopes = require "plugins.ctags.locals"
+    local doc = ctx.doc
+    doc:insert(1, 1, [[local first, second = 1, 2
+local quoted = "local fake = 2"
+-- local ignored = 3
+local function shadowExample(first)
+  local inner = first
+  if first then
+    local second = 4
+    print(second)
+  end
+  print(second)
+end
+print(first)
+local later = 5
+]])
+    await(function()
+      local file = workspace.index.files[ctx.path]
+      return file and file.tags[1] and file.tags[1].name == "shadowExample"
+    end)
+    local file = workspace.index.files[ctx.path]
+    local inside = scopes.visible(file, doc, 8, 5)
+    test.equal(inside.first.kind, "parameter")
+    test.equal(inside.second.line, 7)
+    test.equal(inside.inner.line, 5)
+    test.equal(scopes.visible(file, doc, 10, 3).second.line, 1)
+    local outside = scopes.visible(file, doc, 12, 1)
+    test.equal(outside.first.line, 1)
+    test.equal(outside.second.line, 1)
+    test.is_nil(outside.inner)
+    test.is_nil(outside.ignored)
+    test.is_nil(outside.fake)
+    test.is_nil(outside.later)
+    doc:insert(1, 1, "-- ")
+    test.is_nil(scopes.visible(file, doc, 12, 1).first)
+  end)
+
+  test.test("tracks lexical blocks without replacing explicit JavaScript tags", function(ctx)
+    local path = ctx.root .. PATHSEP .. "blocks.js"
+    write(path, [[const apiName = 42;
+function own(input) {
+  let value = input;
+  {
+    let value = 1;
+    use(value);
+  }
+  return value;
+}
+use(apiName);
+]])
+    local doc = core.open_doc(path)
+    core.root_view:open_doc(doc)
+    await(function() return workspace.index.files[path] and workspace.index.files[path].buffer end)
+    local file = workspace.index.files[path]
+    local scopes = require "plugins.ctags.locals"
+    test.equal(scopes.visible(file, doc, 6, 5).value.line, 5)
+    test.equal(scopes.visible(file, doc, 8, 3).value.line, 3)
+    local outside = scopes.visible(file, doc, 10, 1)
+    test.is_nil(outside.value)
+    test.is_nil(outside.input)
+    test.is_nil(outside.apiName)
+    test.equal(workspace.index:complete("apiN", path).apiName.tag.kind, "constant")
+  end)
+
   test.test("completes PHP parameters and locals only within the declaring function", function(ctx)
     local path = ctx.root .. PATHSEP .. "local.php"
     write(path, [[<?php

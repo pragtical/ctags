@@ -110,7 +110,7 @@ parser's definitions. For example, *f* means function in Lua and field in C#.
 
 ### Local variables and parameters
 
-Within a function, type a variable prefix or press **Ctrl+Space**. Typing
+Type a variable prefix or press **Ctrl+Space**. Typing
 **$** also requests matching locals when it starts a variable name.
 **Alt+D** jumps to a matching local declaration.
 The plugin asks your Ctags build which parsers can emit
@@ -121,11 +121,21 @@ For example, Universal Ctags 6.2.1 reports locals and parameters for C,
 C++, Python and TypeScript. When a parser omits information, the plugin
 can extract simple parameter names from signatures, use a method's line
 range to match locals without a scope, and use the editor's tokenizer to
-recognize common declarations and function boundaries in Lua and languages
-that use braces.
+recognize common declarations and block boundaries.
 
-The scope check is approximate. Nested functions, destructuring, shadowing
-and incomplete code can lead to missing or extra suggestions. Pragtical's
+The Lua parser in Universal Ctags 6.2.1 only tags functions. In an open
+Lua file, the plugin also recognizes `local` declarations at file level
+and inside blocks. For example, `local threads_pending = false` makes
+`threads_pending` available in later functions in the same file. The same
+fallback recognizes common `let`, `var`, `val` and `const` declarations in
+brace-based languages with matching syntax definitions. Explicit Ctags
+definitions take precedence. Inferred locals stay out of project searches
+and saved tag files.
+
+The scope check is approximate. To keep typing responsive, file-level
+inference scans up to 4,096 lines and 512 KiB before the cursor. Nested
+functions, destructuring, shadowing and incomplete code can lead to
+missing or extra suggestions. Pragtical's
 Autocomplete plugin can also offer words found elsewhere in the document.
 
 ## Standard libraries
