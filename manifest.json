@@ -1,0 +1,12 @@
+{
+  "addons": [
+    {
+      "id": "ctags",
+      "name": "Universal Ctags",
+      "description": "Workspace navigation, completion, signature help and a document outline powered by Universal Ctags.",
+      "version": "0.1.0",
+      "mod_version": "3.16.0",
+      "tags": ["ctags", "symbols", "navigation", "autocomplete"]
+    }
+  ]
+}
