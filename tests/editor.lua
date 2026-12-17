@@ -237,6 +237,29 @@ test.describe("Pragtical integration", function()
     test.ok(ctags.hints.floating_visible)
   end)
 
+  test.test("offers an implicit scope next to a built-in and completes its members", function(ctx)
+    write(ctx.other, "function utf8.custom() end\nutf8extra = {}\nfunction utf8extra.byte(text) end\n")
+    workspace:rebuild()
+    await(function() return not workspace.scan and workspace.index.members.utf8extra end)
+    local ac = ctags.hints.autocomplete
+    ctx.doc:insert(1, 1, "\n")
+    ctx.doc:set_selection(1, 1)
+    core.root_view:on_text_input("utf8")
+    local items = {}
+    for _, item in ipairs(ac.map.ctags.items) do items[item.text] = item end
+    test.equal(items.utf8.info, "Module")
+    test.ok(items.utf8extra)
+    test.equal(items.utf8extra.info, "Scope")
+    test.contains(items.utf8extra.desc, "library file.lua")
+    core.root_view:on_text_input("e")
+    test.ok(command.perform("autocomplete:complete"))
+    test.equal(ctx.doc.lines[1], "utf8extra\n")
+    core.root_view:on_text_input(".")
+    test.equal(ac.map_manually.ctags.items[1].text, "byte")
+    test.ok(command.perform("autocomplete:complete"))
+    test.equal(ctx.doc.lines[1], "utf8extra.byte\n")
+  end)
+
   test.test("distinguishes Ctags completions from text even with Hide Info enabled", function(ctx)
     local ac = ctags.hints.autocomplete
     local normal = ac.icons.normal

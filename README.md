@@ -90,6 +90,12 @@ Automatic completion lists Ctags matches ahead of ordinary words. A fully
 typed symbol keeps its icon and details at the top of the list. Pressing
 **Tab** on the exact match dismisses the popup without rewriting the name.
 
+Some parsers report a member such as `utf8extra.byte` without a separate
+definition for `utf8extra`. The plugin suggests the scope name as you type
+and shows which member it came from. It uses the parser's reported kind
+when available and **Scope** otherwise. An explicit definition takes
+precedence. Inferred names are only used for completion.
+
 Ctags suggestions show a colored icon and a kind such as **Function**,
 **Class**, **Local** or **Parameter**. The Symbols panel uses the same icons.
 Ordinary words keep Pragtical's own icon. With Autocomplete's **Hide Items Info**

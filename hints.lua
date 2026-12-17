@@ -227,7 +227,7 @@ function Hints:complete(view, manual)
       end
     end
   elseif not has_locals or (not variable and not items[partial]
-    and (index.names[partial] or (db and db.index.names[partial]))) then
+    and (index:has_completion(partial) or (db and db.index:has_completion(partial)))) then
     -- A longer local such as 'printer' should not hide an exact 'print'.
     local locals = has_locals and items
     if project_member or not library_member then
@@ -235,11 +235,12 @@ function Hints:complete(view, manual)
     end
     if db and (library_member or not project_member) then
       for name, item in pairs(db.index:complete(partial, nil, receiver)) do
-        -- A bare language keyword or literal can also be a field or
-        -- variable in another file. Use the keyword outside member access.
+        -- Prefer an explicit library entry over an inferred project scope.
+        -- Bare keywords and literals also win over fields from other files.
         local kind = item.tag.kind
-        if not items[name] or (not receiver and not variable and item.tag.library == "Built-ins"
-          and (kind == "keyword" or kind == "literal") and items[name].tag.path ~= path)
+        if not items[name] or (items[name].inferred and not item.inferred)
+          or (not receiver and not variable and item.tag.library == "Built-ins"
+            and (kind == "keyword" or kind == "literal") and items[name].tag.path ~= path)
         then items[name] = item end
       end
     end

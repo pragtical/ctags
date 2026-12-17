@@ -56,6 +56,47 @@ test.describe("Symbol index", function()
     test.is_nil(items.shadow)
   end)
 
+  test.test("completes scopes without inventing definitions and prefers explicit tags", function()
+    local index = Index.new()
+    put(index, "main.cpp", "C++", { { name = "panel", kind = "variable", typeref = "ui::Viewer" } })
+    put(index, "viewer.cpp", "C++", {
+      { name = "show", scope = "ui::Viewer", scope_kind = "class" }
+    })
+    put(index, "other.py", "Python", { { name = "Viewer", kind = "class" } })
+    local item = index:complete("vie", "main.cpp").Viewer
+    test.ok(item)
+    test.equal(item.tag.kind, "class")
+    test.contains(item.desc, "viewer.cpp")
+    test.is_nil(index:complete("Vie", "main.cpp", "Viewer").Viewer)
+    test.equal(#index:lookup("Viewer", "main.cpp"), 1)
+    put(index, "viewer.h", "C++", { { name = "Viewer", kind = "struct" } })
+    test.equal(index:complete("Viewer", "main.cpp").Viewer.tag.kind, "struct")
+    index:replace("viewer.h", nil)
+    index:replace("other.py", nil)
+    test.is_nil(index.names.Viewer)
+    test.equal(index:type_of("panel", "main.cpp"), "Viewer")
+    test.equal(index:complete("V", "main.cpp").Viewer.tag.kind, "class")
+    put(index, "more.cpp", "C++", { { name = "zoom", scope = "Viewer" } })
+    index:replace("viewer.cpp", nil)
+    test.ok(index:complete("Viewer", "main.cpp").Viewer)
+    index:replace("more.cpp", nil)
+    test.is_nil(index:complete("Viewer", "main.cpp").Viewer)
+    test.is_nil(index.prefixes.vi)
+  end)
+
+  test.test("filters inferred scopes by language and skips anonymous and non-code names", function()
+    local index = Index.new()
+    put(index, "other.lua", "Lua", { { name = "open", scope = "Foreign" } })
+    put(index, "current.c", "C", {
+      { name = "state", scope = "__anon0b647ab20b03" },
+      { name = "item", scope = "Some Title" }, { name = "path", scope = "src/file.c" }
+    })
+    test.is_nil(index:complete("Fo", "current.c").Foreign)
+    test.is_nil(index:complete("__an", "current.c").__anon0b647ab20b03)
+    test.is_nil(index:complete("Tit", "current.c").Title)
+    test.is_nil(index:complete("c", "current.c").c)
+  end)
+
   test.test("includes inherited methods once and resolves duplicate method names by scope", function()
     local index = Index.new()
     put(index, "inherit.py", "Python", {
