@@ -22,7 +22,8 @@ that exercises the same path through the plugin.
 | `project.lua` | Per-language project tag files, cache validation and publication |
 | `storage.lua` | Portable parser names and safe replacement of tag files and manifests |
 | `index.lua` | Tag and file annotations, lookups, ranking, inheritance and search |
-| `context.lua`, `locals.lua` | Identifier boundaries, receivers, calls, parameters and local scope |
+| `context.lua`, `locals.lua` | Identifier boundaries, receiver and type inference, calls, parameters and local scope |
+| `imports.lua` | Import aliases, reference roles and module resolution against indexed files |
 | `hints.lua`, `icons.lua` | Native autocomplete integration, symbol kinds, hover and signature help |
 | `navigation.lua`, `outline.lua` | Jumps, history, pickers, references and the docked Symbols panel |
 | `libraries.lua`, `builtins.lua` | Library installation, offline defaults, syntax symbols and separate library indexes |
@@ -139,6 +140,12 @@ by default. Check that `show_symbols` takes effect without moving editor focus.
   tagged rows ahead of ordinary words and preserve useful word fallbacks.
   The ranking hook in `hints.lua` wraps `common.fuzzy_match`. Restrict its
   effects to lists containing marked Ctags items and check unrelated searches.
+- Share the lookup context across completion, signatures, hover and navigation.
+  Keep inferred types and import bindings local to the query. Resolve imports
+  against indexed paths without executing source or loading arbitrary files.
+  Test duplicate names across scopes, modules and namespaces, nested blocks,
+  overrides, cycles and missing metadata. Verify both the selected suggestion
+  and its jump destination. Check the highlighted parameter for overloaded calls.
 - Keep icons and labels separate from insertion text. Verify exact acceptance,
   completion inside an identifier and both states of Autocomplete's info
   setting. If icon outlines change, regenerate `fonts/symbols.ttf` with

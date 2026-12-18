@@ -40,7 +40,7 @@ function Project.new(root, options)
   local dir = root .. PATHSEP .. subdir
   return setmetatable({
     root = root, dir = dir, manifest = dir .. PATHSEP .. "files.index",
-    key = json.encode({ 1, options.command, options.extra_args }),
+    key = json.encode({ 2, options.command, options.extra_args }),
     files = {}, stamps = {}, previous = {}, languages = {}, dirty = {}
   }, Project)
 end

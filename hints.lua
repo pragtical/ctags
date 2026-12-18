@@ -21,7 +21,7 @@ function Hints:new(workspace)
   })
 end
 
-function Hints:display(view, line, col, tags, mode, argument)
+function Hints:display(view, line, col, tags, mode, argument, spans)
   local rows, width, height = {}, 0, style.padding.y
   local function add(text, font, color)
     rows[#rows + 1] = { text = text, font = font, color = color }
@@ -33,6 +33,11 @@ function Hints:display(view, line, col, tags, mode, argument)
     local title = Index.label(tag)
     if argument then title = title .. "    ·    argument " .. argument end
     add(title, style.code_font, style.accent)
+    local span = spans and spans[tag]
+    if span then
+      rows[#rows].parameter = span.text
+      rows[#rows].offset = style.code_font:get_width(title:sub(1, span.start - 1))
+    end
     if mode ~= "signature" and tag.declaration and not tag.signature then
       add(tag.declaration, style.code_font, style.text)
     end
@@ -80,30 +85,30 @@ function Hints:draw()
   renderer.draw_rect(x + SCALE, y + SCALE, w - 2 * SCALE, h - 2 * SCALE, style.background3)
   y = y + style.padding.y
   for _, row in ipairs(self.rows) do
+    if row.parameter then
+      local left, width = x + style.padding.x + row.offset, row.font:get_width(row.parameter)
+      renderer.draw_rect(left, y, width, row.font:get_height(), style.selection)
+      renderer.draw_rect(left, y + row.font:get_height(), width, SCALE, style.accent)
+    end
     renderer.draw_text(row.font, row.text, x + style.padding.x, y, row.color)
     y = y + row.font:get_height() + style.padding.y / 2
   end
 end
 
-local function definitions(workspace, doc, name, receiver)
-  local db = workspace.libraries:get(doc)
-  local index = workspace.index
-  if db and db.index.names[name] and (not index.names[name]
-    or (receiver and db.index.members[receiver] and not index.members[receiver])) then
-    -- Multiple providers can describe the same API. Show the best source
-    -- for each scope, retaining distinct overloads within that source.
-    local tags, providers, seen = {}, {}, {}
-    for _, tag in ipairs(db.index:definitions(name, nil, receiver)) do
-      local scope = tag.scope or ""
-      providers[scope] = providers[scope] or tag.path
-      local key = scope .. "\n" .. (tag.signature or "")
-      if providers[scope] == tag.path and not seen[key] then
-        tags[#tags + 1], seen[key] = tag, true
-      end
+local function definitions(index, query, name, receiver)
+  local results = Context.definitions(index, query, name, receiver)
+  if not results[1] or not results[1].library then return results end
+  -- Retain overloads from the best library source for each scope.
+  local tags, providers, seen = {}, {}, {}
+  for _, tag in ipairs(results) do
+    local scope = tag.scope or ""
+    providers[scope] = providers[scope] or tag.path
+    local key = scope .. "\n" .. (tag.signature or "")
+    if providers[scope] == tag.path and not seen[key] then
+      tags[#tags + 1], seen[key] = tag, true
     end
-    return tags
   end
-  return index:definitions(name, doc.abs_filename or doc, receiver)
+  return tags
 end
 
 function Hints:info(view, mouse)
@@ -111,11 +116,12 @@ function Hints:info(view, mouse)
   local line, col
   if mouse then line, col = view:resolve_screen_position(mouse.x, mouse.y) end
   local db = self.workspace.libraries:get(doc)
-  local name, start, stop, receiver = Context.symbol(index, doc, line, col, db and db.index)
-  local tags = name and definitions(self.workspace, doc, name, receiver)
-  if name and not receiver then
-    local visible = Locals.visible(index.files[doc.abs_filename or doc], doc, line or doc:get_selection(), stop)
-    if visible and visible[name] then tags = { visible[name] } end
+  local name, start, stop, receiver, _, query = Context.symbol(index, doc, line, col, db and db.index)
+  local tags
+  if name then
+    query = query or Context.at(index, doc, line or doc:get_selection(), col or start, db and db.index)
+    local local_tag = not receiver and query.visible[name]
+    tags = local_tag and { local_tag } or definitions(index, query, name, receiver)
   end
   if tags and #tags > 0 then
     line = line or doc:get_selection(true)
@@ -132,23 +138,44 @@ function Hints:info(view, mouse)
   end
 end
 
+local function active_parameter(tag, receiver, argument)
+  local position, span = 0, nil
+  Locals.parameters(tag.signature, function(text, start)
+    if text == "*" or text == "/" then return end
+    if receiver and position == 0 and (text == "self" or text == "cls") then return end
+    position = position + 1
+    if position == argument or text:match("^%.%.%.") or text:match("^%*") then
+      span = { text = text, start = #Index.label(tag) - #tag.signature + start }
+      return true
+    end
+  end)
+  return span
+end
+
 function Hints:signature(view, automatic)
   local doc, index = view.doc, self.workspace.index
   local db = self.workspace.libraries:get(doc)
-  local name, receiver, argument = Context.call(index, doc, db and db.index)
+  local name, receiver, argument, query = Context.call(index, doc, db and db.index)
   if not name and not automatic then
-    local word, _, _, qualifier = Context.symbol(index, doc, nil, nil, db and db.index)
-    name, receiver = word, qualifier
+    local word, _, _, qualifier, _, context = Context.symbol(index, doc, nil, nil, db and db.index)
+    name, receiver, query = word, qualifier, context
   end
-  local tags = {}
+  local tags, spans, other = {}, {}, {}
   if name then
-    for _, tag in ipairs(definitions(self.workspace, doc, name, receiver)) do
-      if tag.signature then tags[#tags + 1] = tag end
+    query = query or Context.at(index, doc, nil, nil, db and db.index)
+    for _, tag in ipairs(definitions(index, query, name, receiver)) do
+      if tag.signature then
+        spans[tag] = argument and active_parameter(tag, receiver, argument)
+        local list = spans[tag] and tags or other
+        list[#list + 1] = tag
+      end
     end
+    -- Keep the original list when signatures don't expose usable parameters.
+    if #tags == 0 then tags = other end
   end
   if #tags > 0 then
     local line, col = doc:get_selection()
-    self:display(view, line, col, tags, "signature", argument)
+    self:display(view, line, col, tags, "signature", argument, spans)
   elseif not automatic then
     core.log("Ctags has no signature here")
   end
@@ -160,16 +187,23 @@ end
 -- mixed lists containing those rows. Other fuzzy searches keep their order.
 local source_id = {}
 
-local function prioritize(matches)
+local function prioritize(matches, needle)
   local ranked, tagged
   for _, item in ipairs(matches) do
-    if type(item) == "table" and rawget(item, "data") == source_id then
+    local data = type(item) == "table" and rawget(item, "data")
+    if type(data) == "table" and rawget(data, "source") == source_id then
       if not ranked then ranked, tagged = {}, {} end
       ranked[#ranked + 1] = item
       tagged[item.text] = true
     end
   end
   if not ranked then return matches end
+  table.sort(ranked, function(a, b)
+    if (a.text == needle) ~= (b.text == needle) then return a.text == needle end
+    if a.data.rank ~= b.data.rank then return a.data.rank > b.data.rank end
+    if #a.text ~= #b.text and needle ~= "" then return #a.text < #b.text end
+    return a.text < b.text
+  end)
   for _, item in ipairs(matches) do
     if not tagged[item.text] then ranked[#ranked + 1] = item end
   end
@@ -179,9 +213,9 @@ end
 local function install_priority(ac)
   local match = common.fuzzy_match
   function common.fuzzy_match(items, needle, files)
-    if files == false and ac.map.ctags and type(items) == "table"
+    if files == false and (ac.map.ctags or ac.map_manually.ctags) and type(items) == "table"
       and type(items[1]) == "table" and rawget(items[1], "text") then
-      return prioritize(match(items, needle, files))
+      return prioritize(match(items, needle, files), needle)
     end
     return match(items, needle, files)
   end
@@ -197,63 +231,57 @@ function Hints:complete(view, manual)
   local index, doc = self.workspace.index, view.doc
   local db = self.workspace.libraries:get(doc)
   local path = doc.abs_filename or doc
-  local file = index.files[path]
   local include = db and next(db.headers)
     and doc.lines[line]:sub(1, start - 1):match('^%s*#%s*include%s*[<"]$')
-  local receiver = Context.receiver(index, doc, line, start, db and db.index)
-  local project_member = receiver and index.members[receiver]
-  local library_member = db and receiver and db.index.members[receiver]
-  local variable = start > 1 and doc.lines[line]:sub(start - 1, start - 1) == "$"
+  local previous = doc.lines[line]:sub(math.max(1, start - 1), start - 1)
+  local variable = previous == "$"
+  local short = not manual and #partial < config.plugins.autocomplete.min_len
+  if short and not variable and not include and not previous:find("[.:>]") then return end
+  local query = Context.at(index, doc, line, start, db and db.index)
+  local receiver = Context.receiver(index, doc, line, start, db and db.index, query)
+  query.receiver = receiver
+  local project_member = index:has_members(receiver, query)
+  local library_member = db and not query.module and db.index:has_members(receiver)
   local contextual = include or project_member or library_member
-  local short = not manual and not contextual and #partial < config.plugins.autocomplete.min_len
-  if short and not variable then return end
+  if short and not contextual and not variable then return end
   local items, has_locals = {}, false
-  local visible = not receiver and not include and Locals.visible(file, doc, line, start)
-  if visible then
-    local needle = partial:lower()
-    for name, tag in pairs(visible) do
-      if name:sub(1, #needle):lower() == needle then
-        items[name] = { tag = tag,
-          desc = "#" .. tag.line .. "  " .. (tag.declaration or Index.label(tag)) }
-        has_locals = true
-      end
-    end
-  end
-  if short and not has_locals then return end
   if include then
     for name, item in pairs(db.headers) do
       if name:sub(1, #partial) == partial then
         items[name] = { tag = item.tag, desc = item.desc }
       end
     end
-  elseif not has_locals or (not variable and not items[partial]
-    and (index:has_completion(partial) or (db and db.index:has_completion(partial)))) then
-    -- A longer local such as 'printer' should not hide an exact 'print'.
-    local locals = has_locals and items
-    if project_member or not library_member then
-      items = index:complete(partial, path, receiver)
-    end
-    if db and (library_member or not project_member) then
-      for name, item in pairs(db.index:complete(partial, nil, receiver)) do
-        -- Prefer an explicit library entry over an inferred project scope.
-        -- Bare keywords and literals also win over fields from other files.
-        local kind = item.tag.kind
-        if not items[name] or (items[name].inferred and not item.inferred)
-          or (not receiver and not variable and item.tag.library == "Built-ins"
-            and (kind == "keyword" or kind == "literal") and items[name].tag.path ~= path)
-        then items[name] = item end
+  else
+    if not short or contextual then
+      if project_member or not library_member then
+        items = index:complete(partial, path, receiver, query)
+      end
+      if db and (library_member or not project_member) then
+        for name, item in pairs(db.index:complete(partial, nil, receiver)) do
+          local kind = item.tag.kind
+          if not items[name] or (items[name].inferred and not item.inferred)
+            or (not receiver and item.tag.library == "Built-ins"
+              and (kind == "keyword" or kind == "literal") and items[name].tag.path ~= path)
+          then items[name] = item end
+        end
       end
     end
-    if locals then
-      locals[partial] = items[partial]
-      items = locals
+    if not receiver then
+      local needle = partial:lower()
+      for name, tag in pairs(query.visible) do
+        if name:sub(1, #needle):lower() == needle then
+          items[name] = { tag = tag, rank = 300 - math.min(80, line - tag.line),
+            desc = "#" .. tag.line .. "  " .. (tag.declaration or Index.label(tag)) }
+          has_locals = true
+        end
+      end
     end
   end
   -- Accepting a fully typed name should close the popup without an edit.
   -- If the caret is in the middle, advance over the remaining suffix.
   if #doc.selections == 4 and not doc:has_selection() then
     local _, col = doc:get_selection()
-    local word, first, stop = Context.symbol(index, doc, line, col, db and db.index)
+    local word, first, stop = Context.symbol(index, doc, line, col, db and db.index, query)
     if first == start and items[word] then
       items[word].onselect = function()
         if core.active_view ~= view or doc.lines[line]:sub(first, stop - 1) ~= word then return false end
@@ -261,6 +289,9 @@ function Hints:complete(view, manual)
         return true
       end
     end
+  end
+  for _, item in pairs(items) do
+    item.data = { source = source_id, rank = item.rank or 100 }
   end
   Icons.decorate(ac, items)
   local filename = (doc.filename or ""):gsub("(%W)", "%%%1")
@@ -274,7 +305,6 @@ function Hints:complete(view, manual)
   elseif ac.map_manually.ctags then
     ac.add(source, true)
   elseif next(items) then
-    for _, item in pairs(items) do item.data = source_id end
     ac.add(source)
   end
 end

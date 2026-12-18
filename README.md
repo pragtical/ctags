@@ -54,7 +54,7 @@ Command. Use the menu if a system shortcut takes precedence.
 | --- | --- | --- |
 | Alt+D | ctags:goto-definition | Jump to a definition or indexed header, or choose among matches. |
 | Alt+Shift+click | ctags:goto-definition-under-cursor | Look up the word under the mouse. |
-| Alt+Shift+D | ctags:goto-implementation | Show derived types or definitions excluding prototypes and declarations. |
+| Alt+Shift+D | ctags:goto-implementation | Show direct and indirect derived types or definitions excluding prototypes and declarations. |
 | Alt+Backspace | ctags:go-back | Return to the previous jump location. |
 | Ctrl+Space | ctags:complete | Suggest names, including members of known scopes. |
 | Ctrl+Shift+Space | ctags:show-signature | Show signatures and the current argument number. |
@@ -65,7 +65,7 @@ Command. Use the menu if a system shortcut takes precedence.
 | Ctrl+Alt+Shift+\\ | ctags:focus-symbols-tree | Open and focus the outline. |
 | Alt+F | ctags:find-references | Start a case-sensitive, whole-word project search. |
 | Alt+R | ctags:preview-rename | Preview a whole-word replacement in Project Search. |
-| | ctags:goto-type-definition | Follow a type reported by Ctags. |
+| | ctags:goto-type-definition | Jump to a declared or inferred type in the workspace. |
 | | ctags:view-document-references | Browse reference tags such as includes and imports in this document. |
 | | ctags:find-tagged-references | Find references reported by parsers across the workspace. |
 | | ctags:select-language | Choose any installed Ctags parser for the current buffer or return to automatic detection. |
@@ -89,6 +89,36 @@ exact spelling of an unusual symbol.
 Automatic completion lists Ctags matches ahead of ordinary words. A fully
 typed symbol keeps its icon and details at the top of the list. Pressing
 **Tab** on the exact match dismisses the popup without rewriting the name.
+For partial names, the plugin favors visible locals, imported symbols and
+nearby definitions. It also considers case and how much of the name you typed.
+
+### Imports, types and inheritance
+
+Completion, symbol information, signature help and navigation use the same
+context. For example, if `calc` comes from `require "tools.math_utils"`,
+typing `calc.` suggests functions from the matching module. **Alt+D** on
+`calc.square` can then jump to that module even when another file also
+defines `square`.
+
+The plugin uses Ctags reference roles and recognizes common one-line forms of
+`import`, `from`, `require`, `use`, `source` and `#include`. It looks for
+matching files in the index, preferring relative paths. It never runs project
+code to resolve an import. Text matching covers the first 512 lines before
+the cursor. Dynamic imports, package search paths and re-exports can require
+manual navigation.
+
+Member completion follows declared types, simple annotations, constructor
+assignments, aliases and short chains such as `factory.create().layout.`.
+For a known type, it includes inherited members, skips private members of
+base classes and prefers the nearest override. A fully qualified scope can
+distinguish types with the same name in different namespaces.
+
+As you type a call, signature help highlights the current parameter and
+shows overloads that accept that argument position when available. It
+ignores commas inside quoted strings, nested calls and collections. This
+doesn't check the types of the arguments you supply.
+
+### Symbol kinds
 
 Some parsers report a member such as `utf8extra.byte` without a separate
 definition for `utf8extra`. The plugin suggests the scope name as you type
@@ -132,9 +162,11 @@ brace-based languages with matching syntax definitions. Explicit Ctags
 definitions take precedence. Inferred locals stay out of project searches
 and saved tag files.
 
-The scope check is approximate. To keep typing responsive, file-level
-inference scans up to 4,096 lines and 512 KiB before the cursor. Nested
-functions, destructuring, shadowing and incomplete code can lead to
+The plugin tracks enclosing functions and blocks so that a captured variable
+remains visible inside a nested function and a shadowed local reappears after
+the inner block ends. The scope check is approximate. To keep typing responsive,
+file-level inference scans up to 4,096 lines and 512 KiB before the cursor.
+Complex closures, destructuring and incomplete code can lead to
 missing or extra suggestions. Pragtical's
 Autocomplete plugin can also offer words found elsewhere in the document.
 

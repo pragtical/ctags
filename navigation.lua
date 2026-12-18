@@ -2,7 +2,6 @@ local core = require "core"
 local common = require "core.common"
 local DocView = require "core.docview"
 local Context = require "plugins.ctags.context"
-local Locals = require "plugins.ctags.locals"
 
 local Navigation = {}
 Navigation.__index = Navigation
@@ -111,14 +110,14 @@ end
 
 function Navigation:definition(doc, mode, line, col)
   local index = self.workspace.index
-  local name, _, stop, receiver, reference = Context.symbol(index, doc, line, col)
+  local name, _, stop, receiver, reference, query = Context.symbol(index, doc, line, col)
   if not name then core.log("Place the cursor on a symbol") return end
   local path = doc.abs_filename or doc
-  if not mode and not receiver then
-    local visible = Locals.visible(index.files[path], doc, line or doc:get_selection(), stop)
-    if visible and visible[name] then return self:jump(visible[name]) end
+  query = query or Context.at(index, doc, line or doc:get_selection(), stop)
+  if not mode and not receiver and query.visible[name] then
+    return self:jump(query.visible[name])
   end
-  local tags = index:definitions(name, path, receiver)
+  local tags = index:definitions(name, path, receiver, query)
   if not mode and reference and reference.kind == "header" and #tags == 0 then
     -- Only offer files already indexed in the workspace. Prefer a quoted
     -- include relative to this file when its exact target exists.
@@ -155,11 +154,11 @@ function Navigation:definition(doc, mode, line, col)
     end
   end
   if mode == "type" then
-    local typename = index:type_of(name, path)
-    tags = typename and index:lookup(typename, path) or {}
+    local typename = Context.type_of(index, query, name, receiver) or index:type_of(name, path)
+    tags = typename and index:definitions(typename, path, nil, query) or {}
   elseif mode == "implementation" then
-    local results = {}
-    for tag in pairs(index.derived[name] or {}) do results[#results + 1] = tag end
+    local binding = not receiver and query.imports[name]
+    local results = index:implementations(binding and binding.name or name, path)
     if #results == 0 then
       for _, tag in ipairs(tags) do
         if tag.kind ~= "prototype" and tag.kind ~= "declaration" then

@@ -115,6 +115,28 @@ test.describe("Symbol index", function()
     test.equal(definitions[1].scope, "Child")
   end)
 
+  test.test("offers inherited library methods without creating project jump targets", function()
+    local index, library, doc = Index.new(), Index.new(), Doc()
+    doc.abs_filename = "ui.py"
+    put(index, "ui.py", "Python", {
+      { name = "Dialog", kind = "class", inherits = "Widget" },
+      { name = "resize", scope = "Dialog" }
+    })
+    put(library, "sdk", "Python", {
+      { name = "draw", scope = "Widget", library = "SDK" },
+      { name = "resize", scope = "Widget", library = "SDK" },
+      { name = "remove", scope = "Unrelated", library = "SDK" }
+    })
+    local query = Context.at(index, doc, 1, 1, library)
+    local items = index:complete("", "ui.py", "Dialog", query)
+    test.equal(items.draw.tag.library, "SDK")
+    test.equal(items.resize.tag.scope, "Dialog")
+    test.is_nil(items.remove)
+    test.equal(#Context.definitions(index, query, "remove", "Dialog"), 0)
+    test.equal(#index:definitions("draw", "ui.py", "Dialog"), 0)
+    test.is_nil(index.names.draw)
+  end)
+
   test.test("keeps order and missing parents in document outlines", function()
     local index = Index.new()
     put(index, "f.lua", "Lua", {
@@ -129,6 +151,54 @@ test.describe("Symbol index", function()
     test.equal(tree[1].childs[1].childs[2].name, "save")
     test.equal(index:search("", tags)[1].tag.line, 2)
     test.equal(index:search("Dialog.save")[1].tag.line, 7)
+  end)
+
+  test.test("walks generic and diamond inheritance from classes with no direct members", function()
+    local index = Index.new()
+    put(index, "tree.cpp", "C++", {
+      { name = "Base", kind = "class" },
+      { name = "Left", kind = "class", inherits = "Base" },
+      { name = "Right", kind = "class", inherits = "Base" },
+      { name = "Child", kind = "class", inherits = "ui::Left<Key,Value>, Right" },
+      { name = "open", scope = "Base" }, { name = "open", scope = "Right" },
+      { name = "open", scope = "Unrelated" }, { name = "close", scope = "Base" },
+      { name = "secret", scope = "Base", access = "private" },
+      { name = "external", scope = "Value" }
+    })
+    put(index, "other.py", "Python", { { name = "extra", scope = "Child" } })
+    local items = index:complete("", "tree.cpp", "Child")
+    test.equal(items.open.tag.scope, "Right")
+    test.ok(items.close)
+    test.is_nil(items.extra)
+    test.is_nil(items.external)
+    test.is_nil(items.secret)
+    test.is_nil(items.Base)
+    test.equal(#index:definitions("close", "tree.cpp", "Child"), 1)
+    test.equal(index:definitions("open", "tree.cpp", "Child")[1].scope, "Right")
+    test.equal(#index:definitions("secret", "tree.cpp", "Child"), 0)
+    test.equal(#index:implementations("Base", "tree.cpp"), 3)
+    index:replace("tree.cpp", nil)
+    test.is_nil(index.bases.Child)
+    test.is_nil(index.derived.Left)
+  end)
+
+  test.test("resolves chained return and field types and stops at cyclic aliases", function()
+    local index, doc = Index.new(), Doc()
+    doc.abs_filename = "app.cpp"
+    put(index, "app.cpp", "C++", {
+      { name = "factory", kind = "variable", typeref = "Factory" },
+      { name = "create", scope = "Factory", typeref = "ui::View *" },
+      { name = "layout", scope = "View", kind = "field", typeref = "Layout" },
+      { name = "paint", scope = "Layout" }, { name = "paint", scope = "Other" },
+      { name = "a", kind = "variable", declaration = "auto a = b;" },
+      { name = "b", kind = "variable", declaration = "auto b = a;" }
+    })
+    doc:insert(1, 1, "factory.create(size(2))->layout.paint()\na.")
+    local name, _, _, receiver = Context.symbol(index, doc, 1, 34)
+    test.equal(name, "paint")
+    test.equal(receiver, "Layout")
+    test.equal(index:definitions(name, doc.abs_filename, receiver)[1].scope, "Layout")
+    test.ok(Context.receiver(index, doc, 2, 3))
   end)
 
   test.test("bounds workspace results and retains a late exact match", function()
@@ -159,6 +229,18 @@ test.describe("Symbol index", function()
     test.equal(name, "present")
     test.equal(receiver, "view")
     test.equal(argument, 4)
+  end)
+
+  test.test("recognizes nested parameter types and quoted defaults in signatures", function()
+    local signature = [[(map<Key, Value> items, cb = fn(1, 2), label = "a, b", ...)]]
+    local params = {}
+    require("plugins.ctags.locals").parameters(signature, function(text, start)
+      test.equal(signature:sub(start, start + #text - 1), text)
+      params[#params + 1] = text
+    end)
+    test.equal(#params, 4)
+    test.equal(params[1], "map<Key, Value> items")
+    test.equal(params[3], 'label = "a, b"')
   end)
 
   test.test("handles punctuation and UTF-8 in symbols and byte columns", function()

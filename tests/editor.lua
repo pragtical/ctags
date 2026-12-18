@@ -220,10 +220,31 @@ test.describe("Pragtical integration", function()
     ctx.doc:set_selection(1, 39)
     run("show-signature")
     test.contains(ctags.hints.rows[1].text, "argument 2")
+    test.equal(ctags.hints.rows[1].parameter, "h")
     test.ok(core.active_view == ctx.view)
     ctx.doc:set_selection(1, 1)
     ctags.hints:update()
     test.not_ok(ctags.hints.floating_visible)
+  end)
+
+  test.test("emphasizes the active parameter and puts matching overloads first", function(ctx)
+    local path = ctx.root .. PATHSEP .. "overload.cpp"
+    write(path, [[void paint(int x);
+void paint(int x, int y);
+void render() {
+    paint(1, 2);
+}
+]])
+    local doc = core.open_doc(path)
+    core.root_view:open_doc(doc)
+    await(function() return workspace.index.files[path] and workspace.index.files[path].buffer end)
+    doc:set_selection(4, 14)
+    run("show-signature")
+    local rows = ctags.hints.rows
+    test.equal(rows[1].parameter, "int y")
+    test.contains(rows[1].text, "argument 2")
+    test.ok(rows[1].offset > 0)
+    test.equal(#rows, 2)
   end)
 
   test.test("completes a qualified member through the native popup and shows its signature", function(ctx)
@@ -517,6 +538,294 @@ use(apiName);
     test.equal(workspace.index:complete("apiN", path).apiName.tag.kind, "constant")
   end)
 
+  test.test("restores enclosing parameters after a nested function closes", function(ctx)
+    local scopes = require "plugins.ctags.locals"
+    for ext, body in pairs {
+      lua = [[local function outer(outerArg)
+  local captured = outerArg
+  local function inner(innerArg)
+    return captured
+  end
+  return outerArg
+end
+]],
+      py = [[def outer(outerArg):
+    captured = outerArg
+    def inner(innerArg):
+        return captured
+
+    return outerArg
+]]
+    } do
+      local path = ctx.root .. PATHSEP .. "nested." .. ext
+      write(path, body)
+      local doc = core.open_doc(path)
+      core.root_view:open_doc(doc)
+      await(function() return workspace.index.files[path] and workspace.index.files[path].buffer end)
+      local file = workspace.index.files[path]
+      local nested = scopes.visible(file, doc, 4, 5)
+      test.ok(nested.outerArg and nested.innerArg and nested.captured, ext)
+      local outer = scopes.visible(file, doc, 6, 5)
+      test.ok(outer.outerArg and outer.captured, ext)
+      test.is_nil(outer.innerArg, ext)
+    end
+  end)
+
+  test.test("keeps C++ blocks and inherited members in their original namespace", function(ctx)
+    local path = ctx.root .. PATHSEP .. "render.cpp"
+    write(path, [[namespace client {
+struct Base { void display(); };
+struct Panel : Base { void view(); };
+}
+namespace server {
+struct Base { void listen(); };
+struct Panel : Base { void save(); };
+}
+void render(client::Panel arg) {
+  int n = 0;
+  {
+    int inner = n;
+    client::Panel *panel = &arg;
+    panel->display();
+  }
+  n++;
+}
+]])
+    local doc = core.open_doc(path)
+    core.root_view:open_doc(doc)
+    await(function() return workspace.index.files[path] and workspace.index.files[path].buffer end)
+    local scopes, file = require "plugins.ctags.locals", workspace.index.files[path]
+    local inside = scopes.visible(file, doc, 14, 12)
+    test.ok(inside.inner and inside.panel and inside.n and inside.arg)
+    local outside = scopes.visible(file, doc, 16, 3)
+    test.ok(outside.n and outside.arg)
+    test.is_nil(outside.inner)
+    test.is_nil(outside.panel)
+    doc:set_selection(14, 12)
+    run("complete")
+    local names = {}
+    for _, item in ipairs(ctags.hints.autocomplete.map_manually.ctags.items) do names[item.text] = true end
+    test.ok(names.display and names.view)
+    test.is_nil(names.save)
+    test.is_nil(names.listen)
+    ctags.hints.autocomplete.close()
+    doc:set_selection(14, 16)
+    run("goto-definition")
+    test.equal(doc:get_selection(), 2)
+    run("go-back")
+    doc:set_selection(14, 7)
+    run("goto-type-definition")
+    test.equal(doc:get_selection(), 3)
+  end)
+
+  test.test("uses the imported module for completion, signatures and navigation", function(ctx)
+    local dir = ctx.root .. PATHSEP .. "tools"
+    assert(system.mkdir(dir))
+    local library = dir .. PATHSEP .. "math_utils.lua"
+    write(library, "local M = {}\nfunction M.square(value) return value * value end\nreturn M\n")
+    write(ctx.other, "function M.square(unrelated) end\nfunction M.squander() end\n")
+    local doc = ctx.doc
+    doc:insert(1, 1, 'local calc = require "tools.math_utils"\n\n')
+    doc:set_selection(2, 1)
+    workspace:rebuild()
+    await(function() return not workspace.scan and workspace.index.files[library] end)
+    core.root_view:on_text_input("calc.")
+    local items = ctags.hints.autocomplete.map_manually.ctags.items
+    test.equal(#items, 1)
+    test.equal(items[1].text, "square")
+    test.contains(items[1].desc, "math_utils.lua")
+    test.ok(command.perform("autocomplete:complete"))
+    core.root_view:on_text_input("(")
+    test.contains(ctags.hints.rows[1].text, "square(value)")
+    doc:set_selection(2, 7)
+    run("goto-definition")
+    test.equal(core.active_view.doc.abs_filename, library)
+    test.equal(core.active_view.doc:get_selection(), 2)
+    run("go-back")
+    doc:remove(1, 1, 2, 1)
+    doc:insert(1, 1, 'local calc = require "library file"\n')
+    doc:set_selection(2, 6)
+    run("complete")
+    local names = {}
+    for _, item in ipairs(ctags.hints.autocomplete.map_manually.ctags.items) do names[item.text] = true end
+    test.ok(names.squander)
+  end)
+
+  test.test("ignores imports in comments, shadowed bindings and closed blocks", function(ctx)
+    local Context = require "plugins.ctags.context"
+    local doc = ctx.doc
+    doc:insert(1, 1, [=[--[[
+local commented = require "library file"
+]]
+do
+  local tools = require "library file"
+  do
+    local tools = {}
+    tools.run()
+  end
+  tools.run()
+end
+tools.run()
+]=])
+    local function at(line) return Context.at(workspace.index, doc, line, 4) end
+    test.is_nil(at(8).imports.tools)
+    test.ok(at(10).imports.tools.paths[ctx.other])
+    local outside = at(12)
+    test.is_nil(outside.imports.tools)
+    test.is_nil(outside.imports.commented)
+    test.is_nil(outside.preferred[ctx.other])
+  end)
+
+  test.test("resolves constructor aliases and inherited members across imports", function(ctx)
+    local path = ctx.root .. PATHSEP .. "view.py"
+    local lib = ctx.root .. PATHSEP .. "widgets.py"
+    write(lib, [[class Base:
+    def display(self, title): pass
+class Viewer(Base):
+    pass
+]])
+    write(ctx.root .. PATHSEP .. "elsewhere.py", [[class Viewer:
+    def discard(self): pass
+    def display(self, wrong): pass
+]])
+    write(path, [[from widgets import Viewer as Screen
+def render():
+    panel = Screen()
+    copy = panel
+    copy.
+]])
+    local doc = core.open_doc(path)
+    core.root_view:open_doc(doc)
+    workspace:rebuild()
+    await(function() return not workspace.scan and workspace.index.files[path].locals end)
+    doc:set_selection(5, #doc.lines[5])
+    run("complete")
+    local source = ctags.hints.autocomplete.map_manually.ctags
+    test.equal(#source.items, 1)
+    test.equal(source.items[1].text, "display")
+    test.ok(command.perform("autocomplete:complete"))
+    run("show-symbol-info")
+    test.contains(ctags.hints.rows[1].text, "display(self, title)")
+    core.root_view:on_text_input("(")
+    test.equal(ctags.hints.rows[1].parameter, "title")
+    doc:set_selection(5, #doc.lines[5] - 1)
+    run("goto-definition")
+    test.equal(core.active_view.doc.abs_filename, lib)
+    test.equal(core.active_view.doc:get_selection(), 2)
+    run("go-back")
+    doc:set_selection(4, 7)
+    run("goto-type-definition")
+    test.equal(core.active_view.doc.abs_filename, lib)
+    test.equal(core.active_view.doc:get_selection(), 3)
+  end)
+
+  test.test("ranks imported names before unrelated shorter completions in the popup", function(ctx)
+    local path = ctx.root .. PATHSEP .. "app.js"
+    local lib = ctx.root .. PATHSEP .. "geometry.js"
+    write(lib, "export function measureLength(value) { return value.length; }\n")
+    write(ctx.root .. PATHSEP .. "other.js", "function measure() {}\nfunction measureLength(other) {}\n")
+    write(path, "import { measureLength, measureLength as lengthOf } from './geometry.js';\n\n\n")
+    local doc = core.open_doc(path)
+    core.root_view:open_doc(doc)
+    workspace:rebuild()
+    await(function() return not workspace.scan and workspace.index.files[lib] end)
+    doc:set_selection(2, 1)
+    config.plugins.autocomplete.max_suggestions = 1
+    core.root_view:on_text_input("measu")
+    test.ok(command.perform("autocomplete:complete"))
+    test.equal(doc.lines[2], "measureLength\n")
+    run("goto-definition")
+    test.equal(core.active_view.doc.abs_filename, lib)
+    run("go-back")
+    doc:set_selection(3, 1)
+    core.root_view:on_text_input("lengthO")
+    test.ok(command.perform("autocomplete:complete"))
+    test.equal(doc.lines[3], "lengthOf\n")
+    run("goto-definition")
+    test.equal(core.active_view.doc.abs_filename, lib)
+  end)
+
+  test.test("follows renamed default exports through constructors and implementations", function(ctx)
+    local path, lib = ctx.root .. PATHSEP .. "main.js", ctx.root .. PATHSEP .. "viewer.js"
+    write(lib, [[export default class Viewer {
+  display(title) {}
+}
+export class Preview extends Viewer {}
+]])
+    write(ctx.root .. PATHSEP .. "other.js", "class Viewer { discard() {} }\n")
+    write(path, [[import Screen from './viewer';
+const panel = new Screen();
+panel.display();
+]])
+    local doc = core.open_doc(path)
+    core.root_view:open_doc(doc)
+    workspace:rebuild()
+    await(function() return not workspace.scan and workspace.index.files[lib] end)
+    doc:set_selection(3, 7)
+    run("complete")
+    local source = ctags.hints.autocomplete.map_manually.ctags
+    test.equal(#source.items, 1)
+    test.equal(source.items[1].text, "display")
+    ctags.hints.autocomplete.close()
+    doc:set_selection(2, 21)
+    run("goto-definition")
+    test.equal(core.active_view.doc.abs_filename, lib)
+    test.equal(core.active_view.doc:get_selection(), 1)
+    run("go-back")
+    run("goto-implementation")
+    test.equal(core.active_view.doc.abs_filename, lib)
+    test.equal(core.active_view.doc:get_selection(), 4)
+  end)
+
+  test.test("follows imported parameter, local and return types in PHP and TypeScript", function(ctx)
+    local dir = ctx.root .. PATHSEP .. "Data"
+    assert(system.mkdir(dir))
+    for ext, body in pairs {
+      ts = [[import { Page as Screen } from "./Data/Page";
+function create(): Screen { return new Screen(); }
+function render(arg: Screen) {
+    const widget = new Screen();
+    arg.display();
+    widget.display();
+    create().display();
+}
+]],
+      php = [[<?php
+use Data\Page as Screen;
+function create(): Screen { return new Screen(); }
+function render(Screen $arg) {
+    $widget = new Screen();
+    $arg->display();
+    $widget->display();
+    create()->display();
+}
+]]
+    } do
+      local path = ctx.root .. PATHSEP .. "render." .. ext
+      local lib = dir .. PATHSEP .. "Page." .. ext
+      local declaration = ext == "php" and "class Page { public function display() {} }"
+        or "export class Page { display() {} }"
+      write(path, body)
+      write(lib, (ext == "php" and "<?php namespace Data;\n" or "") .. declaration .. "\n")
+      write(ctx.root .. PATHSEP .. "Other." .. ext,
+        (ext == "php" and "<?php namespace Other;\n" or "") .. declaration .. "\n")
+      local doc = core.open_doc(path)
+      core.root_view:open_doc(doc)
+      workspace:rebuild()
+      await(function() return not workspace.scan and workspace.index.files[path].locals end)
+      test.is_nil(workspace.index.names.widget)
+      for n, line in ipairs(doc.lines) do
+        local pos = line:find("display", 1, true)
+        if pos then
+          doc:set_selection(n, pos)
+          run("goto-definition")
+          test.equal(core.active_view.doc and core.active_view.doc.abs_filename, lib, ext .. " " .. line)
+          run("go-back")
+        end
+      end
+    end
+  end)
+
   test.test("completes PHP parameters and locals only within the declaring function", function(ctx)
     local path = ctx.root .. PATHSEP .. "local.php"
     write(path, [[<?php
@@ -571,8 +880,11 @@ function currentTask(string $inputValue) {
       test.is_nil(workspace.index.names.insideValue)
       doc:set_selection(3, 6)
       run("complete")
-      local item = ctags.hints.autocomplete.map_manually.ctags.items[1]
-      test.ok(item.info == "Local" or item.info == "Function Var", ext)
+      local item
+      for _, candidate in ipairs(ctags.hints.autocomplete.map_manually.ctags.items) do
+        if candidate.text == "insideValue" then item = candidate end
+      end
+      test.ok(item and (item.info == "Local" or item.info == "Function Var"), ext)
       test.ok(ctags.hints.autocomplete.icons[item.icon])
       test.ok(command.perform("autocomplete:complete"))
       test.match(doc.lines[3], "insideValue")
